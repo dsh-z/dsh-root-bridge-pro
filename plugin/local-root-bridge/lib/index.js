@@ -201,11 +201,21 @@ function statusSnapshot (locale) {
   const queue = queuePending()
   const phase = readPhase()
   const waiting = online && phase === 'waiting-fifo'
+  const state = waiting ? (en ? 'Waiting' : '等待中')
+    : online ? (en ? 'Online' : '在线')
+      : age === null ? (en ? 'Not found' : '未连接') : (en ? 'Offline' : '离线')
+  const headline = waiting
+    ? (en ? 'Waiting for the app' : '等待 App 就绪')
+    : online
+      ? (stat.busy ? (en ? 'Running a command' : '正在执行命令') : (en ? 'Ready for root' : '随时可用'))
+      : (en ? 'Bridge is not running' : '守护没有在运行')
+  const checks = localChecks()
+  const badCount = checks.filter((c) => c.tone === 'bad').length
   return {
-    state: waiting ? (en ? 'Waiting' : '等待中')
-      : online ? (en ? 'Online' : '在线')
-        : age === null ? (en ? 'Not found' : '未连接') : (en ? 'Offline' : '离线'),
+    state,
+    stateBadge: state,
     stateTone: waiting ? 'warn' : online ? 'good' : 'bad',
+    headline,
     age: age === null ? '—' : `${age}s`,
     busy: stat.busy ? (en ? 'Running' : '执行中') : (en ? 'Idle' : '空闲'),
     queue: queue === null ? '—' : String(queue),
@@ -215,12 +225,16 @@ function statusSnapshot (locale) {
     failTone: stat.fail > 0 ? 'bad' : undefined,
     info: [
       ['模块版本', stat.version || '—'],
-      ['引擎路径', stat.engine || '—'],
+      ['守护 PID', '—'],
       ['插件版本', PLUGIN_VERSION],
       ['作者', AUTHOR],
     ],
+    enginePath: stat.engine || '—',
+    checkLabel: badCount > 0 ? `自检 · ${badCount} 项异常` : '自检 · 全部正常',
+    checkExpanded: badCount > 0,
     recent: [['—', online ? '读取中' : '—']],
-    checks: localChecks(),
+    recentExpanded: false,
+    checks,
     note: waiting
       ? '守护已启动，正在等 App 建出队列目录与 FIFO：解锁屏幕并打开一次 DSH Go 即可'
       : online
@@ -234,26 +248,36 @@ function detailSnapshot (info, locale) {
   const en = String(locale || '').startsWith('en')
   const age = heartbeatAge()
   const stat = readStat()
+  const checks = localChecks()
+  const badCount = checks.filter((c) => c.tone === 'bad').length
+  const failNum = stat.fail !== null ? stat.fail : Number(info.failc) || 0
   return {
     state: en ? 'Online' : '在线',
+    stateBadge: en ? 'Online' : '在线',
     stateTone: 'good',
+    headline: stat.busy
+      ? (en ? 'Running a command' : '正在执行命令')
+      : (en ? 'Ready for root' : '随时可用'),
     age: age === null ? '—' : `${age}s`,
     busy: stat.busy ? (en ? 'Running' : '执行中') : (en ? 'Idle' : '空闲'),
     queue: queuePending() ?? '—',
     count: stat.count !== null ? String(stat.count) : info.count,
     fail: stat.fail !== null ? String(stat.fail) : info.failc,
-    failTone: (stat.fail !== null ? stat.fail : Number(info.failc) || 0) > 0 ? 'bad' : undefined,
+    failTone: failNum > 0 ? 'bad' : undefined,
     info: [
       ['模块版本', info.version],
       ['守护 PID', info.pid],
       ['运行身份', `uid ${info.uid}`],
       ['SELinux', info.se],
-      ['引擎路径', stat.engine || '—'],
       ['插件版本', PLUGIN_VERSION],
       ['作者', AUTHOR],
     ],
+    enginePath: stat.engine || '—',
+    checkLabel: badCount > 0 ? `自检 · ${badCount} 项异常` : '自检 · 全部正常',
+    checkExpanded: badCount > 0,
     recent: info.recent,
-    checks: localChecks(),
+    recentExpanded: false,
+    checks,
     note: `uid=${info.uid} · ${info.se} · 守护正常`,
     noteTone: 'good',
   }
@@ -275,23 +299,24 @@ export function apply (ctx) {
   ctx.inject(['dshGo'], (ctx) => {
     ctx.dshGo.strip('root-status', (scope, emit, caps) => {
       const en = String(caps?.locale || '').startsWith('en')
+      // 胶囊上限 24 字。原先把「在线秒数 + 累计次数」都塞进去，一眼看去很长；
+      // 这里只留状态词，明细交给点开后的面板。
       const tick = () => {
         const age = heartbeatAge()
         if (age === null) {
-          emit({ text: en ? 'Root bridge · off' : 'root 桥 · 未连接', tone: 'warn' })
+          emit({ text: en ? 'Root · off' : 'root 未连接', tone: 'warn' })
           return
         }
         if (age > 180) {
-          emit({ text: en ? 'Root bridge · offline' : 'root 桥 · 离线', tone: 'bad' })
+          emit({ text: en ? 'Root · offline' : 'root 离线', tone: 'bad' })
           return
         }
         const stat = readStat()
         if (stat.busy) {
-          emit({ text: en ? 'Root bridge · running' : 'root 桥 · 执行中', tone: 'info' })
+          emit({ text: en ? 'Root · running' : 'root 执行中', tone: 'info' })
           return
         }
-        const count = stat.count === null ? '' : stat.count > 9999 ? ' · 9999+' : ` · ${stat.count} 次`
-        emit({ text: `root 桥 · 在线 ${age}s${count}`, tone: 'good' })
+        emit({ text: en ? 'Root · ready' : 'root 就绪', tone: 'good' })
       }
       tick()
       const timer = setInterval(tick, 20000)
@@ -299,36 +324,77 @@ export function apply (ctx) {
     })
 
     ctx.dshGo.panel('root-panel', {
-      view: () => ({
+      view: (scope, caps) => {
+        const en = String(caps?.locale || '').startsWith('en')
+        // badge / codeBlock 的 text / code 只接受静态字符串（绑定会被检查器判错），
+        // 所以在 view 里直接读一次状态求值；这两处也不需要跟着数据流实时跳。
+        const snap = statusSnapshot(caps?.locale)
+        return {
+        v: 2,
         type: 'stack',
         title: 'root 桥 Pro',
+        style: { gap: 'M' },
         children: [
-          { type: 'row', children: [
-            { type: 'metric', label: '状态', value: { $: 'data.state' }, tone: { $: 'data.stateTone' } },
-            { type: 'metric', label: '心跳', value: { $: 'data.age' } },
-          ] },
-          { type: 'row', children: [
-            { type: 'metric', label: '忙碌', value: { $: 'data.busy' } },
-            { type: 'metric', label: '排队', value: { $: 'data.queue' }, tone: { $: 'data.queueTone' } },
-          ] },
-          { type: 'row', children: [
-            { type: 'metric', label: '累计执行', value: { $: 'data.count' } },
-            { type: 'metric', label: '失败', value: { $: 'data.fail' }, tone: { $: 'data.failTone' } },
-          ] },
-          { type: 'keyValue', items: { $: 'data.info' } },
-          { type: 'table', columns: ['时间', '事件'], rows: { $: 'data.recent' } },
-          { type: 'list', items: { $: 'data.checks' } },
-          { type: 'callout', text: { $: 'data.note' }, tone: { $: 'data.noteTone' } },
-          { type: 'actions', items: [
-            { label: '刷新', action: 'refresh', style: 'primary' },
-            { label: '自检', action: 'selfcheck' },
-            { label: '重建队列', action: 'rebuild' },
-            { label: '生成 base.conf', action: 'genbaseconf' },
-          ] },
+          // 主状态：一张带色调的卡，只放最该被看见的两项
+          {
+            type: 'stack',
+            style: { card: 'tinted', padding: 'L', gap: 'S' },
+            children: [
+              { type: 'badge', text: snap.state || (en ? 'Unknown' : '未知'), tone: { $: 'data.stateTone' } },
+              { type: 'text', text: { $: 'data.headline' }, style: { size: 'subtitle', weight: 'semibold' } },
+              { type: 'text', text: { $: 'data.note' }, tone: 'muted', style: { size: 'caption', maxLines: 3 } },
+            ],
+          },
+          // 四项关键指标：两列网格，比原来的三行 row 更紧凑
+          {
+            type: 'grid',
+            columns: 2,
+            children: [
+              { type: 'metric', label: '心跳', value: { $: 'data.age' }, caption: '守护存活' },
+              { type: 'metric', label: '累计执行', value: { $: 'data.count' }, caption: '次' },
+              { type: 'metric', label: '失败', value: { $: 'data.fail' }, tone: { $: 'data.failTone' }, caption: '次' },
+              { type: 'metric', label: '排队', value: { $: 'data.queue' }, tone: { $: 'data.queueTone' }, caption: '个' },
+            ],
+          },
+          // 自检结果：正常时收起，有问题才展开
+          {
+            type: 'collapsible',
+            label: { $: 'data.checkLabel' },
+            expanded: { $: 'data.checkExpanded' },
+            children: [{ type: 'list', items: { $: 'data.checks' } }],
+          },
+          // 技术细节收进折叠区，避免引擎路径把整页撑长
+          {
+            type: 'collapsible',
+            label: '技术细节',
+            expanded: false,
+            children: [
+              { type: 'keyValue', items: { $: 'data.info' } },
+              { type: 'codeBlock', code: snap.enginePath || '—', language: 'text' },
+            ],
+          },
+          // 最近事件
+          {
+            type: 'collapsible',
+            label: '最近事件',
+            expanded: { $: 'data.recentExpanded' },
+            children: [{ type: 'table', columns: ['时间', '事件'], rows: { $: 'data.recent' } }],
+          },
+          { type: 'divider' },
+          {
+            type: 'actions',
+            items: [
+              { label: '刷新', action: 'refresh', style: 'primary', icon: 'refresh' },
+              { label: '自检', action: 'selfcheck', icon: 'check' },
+              { label: '重建队列', action: 'rebuild', icon: 'retry' },
+              { label: '存 base.conf', action: 'genbaseconf', icon: 'save' },
+            ],
+          },
           { type: 'confirm', id: 'restart', confirmLabel: '重启守护', cancelLabel: '取消' },
           { type: 'confirm', id: 'truncate-log', confirmLabel: '清空日志', cancelLabel: '取消' },
         ],
-      }),
+        }
+      },
       data: (scope, emit, caps) => {
         const base = statusSnapshot(caps?.locale)
         emit(base)
