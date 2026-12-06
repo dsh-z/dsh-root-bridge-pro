@@ -235,12 +235,22 @@ function statusSnapshot (locale) {
     recent: [['—', online ? '读取中' : '—']],
     recentExpanded: false,
     checks,
+    checkTags: checks.map((c) => ({ type: 'tag', text: c.title, tone: c.tone })),
+    timeline: [['—', online ? '读取中' : '—']],
     note: waiting
       ? '守护已启动，正在等 App 建出队列目录与 FIFO：解锁屏幕并打开一次 DSH Go 即可'
       : online
         ? 'root 桥在线，正在读取模块信息…'
         : 'root 桥没在运行：模块没装、没重启，或屏幕还没解锁',
     noteTone: waiting ? 'warn' : online ? 'info' : 'warn',
+  }
+}
+
+// [时间, 事件] → timeline 节点（label + 一行说明）
+function toTimelineItem ([time, text]) {
+  return {
+    label: String(time),
+    children: [{ type: 'text', text: String(text), style: { size: 'caption' } }],
   }
 }
 
@@ -278,6 +288,8 @@ function detailSnapshot (info, locale) {
     recent: info.recent,
     recentExpanded: false,
     checks,
+    checkTags: checks.map((c) => ({ type: 'tag', text: c.title, tone: c.tone })),
+    timeline: info.recent,
     note: `uid=${info.uid} · ${info.se} · 守护正常`,
     noteTone: 'good',
   }
@@ -329,41 +341,81 @@ export function apply (ctx) {
         // badge / codeBlock 的 text / code 只接受静态字符串（绑定会被检查器判错），
         // 所以在 view 里直接读一次状态求值；这两处也不需要跟着数据流实时跳。
         const snap = statusSnapshot(caps?.locale)
+        const online = snap.stateTone === 'good'
+        // timeline.items 必须给数组字面量（绑定会被检查器判为「没有一项能画」），
+        // 所以和 badge.text 一样，在 view 里直接求值。
+        const timelineItems = (snap.timeline || []).map(toTimelineItem)
+        const checkTags = (snap.checks || []).map((c) => ({ type: 'tag', text: c.title, tone: c.tone }))
         return {
         v: 2,
         type: 'stack',
         title: 'root 桥 Pro',
         style: { gap: 'M' },
         children: [
-          // 主状态：一张带色调的卡，只放最该被看见的两项
+          // ① 主状态卡：badge 定位 + 大标题 + 一句说明，一眼看出能不能用
           {
             type: 'stack',
             style: { card: 'tinted', padding: 'L', gap: 'S' },
             children: [
-              { type: 'badge', text: snap.state || (en ? 'Unknown' : '未知'), tone: { $: 'data.stateTone' } },
-              { type: 'text', text: { $: 'data.headline' }, style: { size: 'subtitle', weight: 'semibold' } },
+              {
+                type: 'row',
+                style: { align: 'center' },
+                children: [
+                  { type: 'badge', text: snap.state || (en ? 'Unknown' : '未知'), tone: { $: 'data.stateTone' } },
+                  { type: 'spacer' },
+                  { type: 'text', text: 'root_run', tone: 'muted', style: { size: 'mono' } },
+                ],
+              },
+              { type: 'text', text: { $: 'data.headline' }, style: { size: 'title', weight: 'semibold' } },
               { type: 'text', text: { $: 'data.note' }, tone: 'muted', style: { size: 'caption', maxLines: 3 } },
             ],
           },
-          // 四项关键指标：两列网格，比原来的三行 row 更紧凑
+
+          // ② 指标：心跳单独一行（最常看），其余三项并排
           {
-            type: 'grid',
-            columns: 2,
+            type: 'row',
+            style: { gap: 'M' },
             children: [
               { type: 'metric', label: '心跳', value: { $: 'data.age' }, caption: '守护存活' },
               { type: 'metric', label: '累计执行', value: { $: 'data.count' }, caption: '次' },
               { type: 'metric', label: '失败', value: { $: 'data.fail' }, tone: { $: 'data.failTone' }, caption: '次' },
-              { type: 'metric', label: '排队', value: { $: 'data.queue' }, tone: { $: 'data.queueTone' }, caption: '个' },
             ],
           },
-          // 自检结果：正常时收起，有问题才展开
+
+          // ③ 自检：正常时一行 tag 全绿，异常才展开明细
+          {
+            type: 'stack',
+            style: { card: 'surface', padding: 'M', gap: 'S' },
+            children: [
+              {
+                type: 'row',
+                style: { align: 'center' },
+                children: [
+                  { type: 'text', text: { $: 'data.checkLabel' }, style: { size: 'caption', weight: 'medium' } },
+                  { type: 'spacer' },
+                  { type: 'text', text: { $: 'data.queue' }, tone: 'muted', style: { size: 'caption' } },
+                  { type: 'text', text: ' 个排队', tone: 'muted', style: { size: 'caption' } },
+                ],
+              },
+              { type: 'row', style: { gap: 'S' }, children: checkTags },
+              {
+                type: 'collapsible',
+                label: '异常明细',
+                expanded: { $: 'data.checkExpanded' },
+                children: [{ type: 'list', items: { $: 'data.checks' } }],
+              },
+            ],
+          },
+
+          // ④ 最近事件：timeline 比 table 更像日志流，也更好看
           {
             type: 'collapsible',
-            label: { $: 'data.checkLabel' },
-            expanded: { $: 'data.checkExpanded' },
-            children: [{ type: 'list', items: { $: 'data.checks' } }],
+            label: '最近事件',
+            expanded: { $: 'data.recentExpanded' },
+            children: [{ type: 'timeline', items: timelineItems }],
           },
-          // 技术细节收进折叠区，避免引擎路径把整页撑长
+
+          // ⑤ 技术细节：默认收起，路径用 codeBlock 可横向滚动
           {
             type: 'collapsible',
             label: '技术细节',
@@ -373,23 +425,22 @@ export function apply (ctx) {
               { type: 'codeBlock', code: snap.enginePath || '—', language: 'text' },
             ],
           },
-          // 最近事件
+
+          // ⑥ 操作区
           {
-            type: 'collapsible',
-            label: '最近事件',
-            expanded: { $: 'data.recentExpanded' },
-            children: [{ type: 'table', columns: ['时间', '事件'], rows: { $: 'data.recent' } }],
-          },
-          { type: 'divider' },
-          {
-            type: 'actions',
-            items: [
-              { label: '刷新', action: 'refresh', style: 'primary', icon: 'refresh' },
-              { label: '自检', action: 'selfcheck', icon: 'check' },
-              { label: '重建队列', action: 'rebuild', icon: 'retry' },
-              { label: '存 base.conf', action: 'genbaseconf', icon: 'save' },
+            type: 'row',
+            style: { gap: 'S' },
+            children: [
+              { type: 'actions', items: [
+                { label: '刷新', action: 'refresh', style: 'primary', icon: 'refresh' },
+                { label: '自检', action: 'selfcheck', icon: 'check' },
+              ] },
             ],
           },
+          { type: 'actions', items: [
+            { label: '重建队列', action: 'rebuild', icon: 'retry' },
+            { label: '存 base.conf', action: 'genbaseconf', icon: 'save' },
+          ] },
           { type: 'confirm', id: 'restart', confirmLabel: '重启守护', cancelLabel: '取消' },
           { type: 'confirm', id: 'truncate-log', confirmLabel: '清空日志', cancelLabel: '取消' },
         ],

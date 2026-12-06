@@ -1,6 +1,6 @@
 id=dsh_root_bridge_pro
 name=DSH Root Bridge Pro
-version=2.0.0
-versionCode=5
+version=2.1.0
+versionCode=6
 author=RootBridgePro
 description=给 DSH Go 引擎开一条本地 root 执行通道（升级版）：自动探测引擎路径、并发执行、全量审计、版本握手，适配 dsh-go 后续更新。
