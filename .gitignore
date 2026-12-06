@@ -1,0 +1,13 @@
+# 构建产物
+build/
+*.log
+
+# 运行时生成
+module/base.conf
+module/pid
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/
+*.swp

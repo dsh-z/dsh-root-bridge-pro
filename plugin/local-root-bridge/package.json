@@ -1,0 +1,34 @@
+{
+  "name": "local-root-bridge",
+  "version": "2.0.0",
+  "private": true,
+  "author": "RootBridgePro",
+  "type": "module",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": { "zh": "root 桥 Pro", "en": "Root bridge Pro" },
+    "icon": "terminal",
+    "contributes": {
+      "composer.strip": [
+        { "id": "root-status", "icon": "terminal", "panel": "root-panel" }
+      ],
+      "panels": [
+        {
+          "id": "root-panel",
+          "title": { "zh": "root 桥 Pro", "en": "Root bridge Pro" },
+          "icon": "terminal",
+          "placement": ["features", "chat.panel"]
+        }
+      ]
+    }
+  }
+}
