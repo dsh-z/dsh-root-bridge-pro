@@ -1,0 +1,61 @@
+name: Release
+
+# 打 tag（v2.0.0 / v2.1.0 …）时自动校验、打包、发 Release。
+# 也可以在 Actions 页面手动触发（workflow_dispatch），只打包不发 Release。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 校验版本与语法
+        run: bash verify.sh
+
+      - name: 打包
+        run: bash build.sh
+
+      - name: 列出产物
+        run: ls -lh releases/
+
+      - name: 上传构建产物（手动触发时可下载）
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-root-bridge-pro-zips
+          path: releases/*.zip
+          retention-days: 30
+
+      - name: 发布 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: releases/*.zip
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          body: |
+            ## 安装
+
+            **模块**：`dsh-root-bridge-pro-*.zip` → KernelSU / Magisk → 模块 → 从本地安装 → 重启
+
+            **插件**：`dsh-root-bridge-pro-plugin-*.zip` 是整合包（含模块、插件、技能、安装说明）；
+            只想更新插件时用 `dsh-root-bridge-pro-pluginonly-*.zip`。
+
+            装完重启手机，解锁屏幕并打开一次 DSH Go，输入框上方出现「root 就绪」即成功。
+
+            ## 验证
+
+            对 AI 说「用 root 桥跑一下 id」，返回 `uid=0(root)` 即通。
+
+            ## 已知限制
+
+            守护进程由 KernelSU/Magisk 在开机时拉起，装完必须重启一次才生效。

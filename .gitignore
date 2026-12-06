@@ -11,3 +11,12 @@ module/pid
 .idea/
 .vscode/
 *.swp
+
+# 凭据与密钥（不要提交）
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+.env
+.env.*
+credentials*
